@@ -31,6 +31,10 @@ tr.me{background:color-mix(in srgb, var(--fg) 8%, transparent)}
 .grande .et{font-size:22px;font-weight:600;white-space:normal}
 .grande .iv2{font-size:14px;color:var(--mu)}
 .grande .sc{font-size:30px;font-weight:700}
+/* Gara: barra verso il target del prossimo tratto. */
+.barra{height:10px;background:var(--ln);border-radius:5px;overflow:hidden;margin:6px 0 2px}
+.barra>div{height:100%;width:0;background:#e8821c}
+.barra.rit>div{background:#c62828}
 </style></head><body>
 <div class="intestazione">
   <div><h1 id="t">Regolarità live</h1><div class="mu" id="s">Connessione…</div></div>
@@ -52,7 +56,7 @@ tr.me{background:color-mix(in srgb, var(--fg) 8%, transparent)}
   <h2>Prove precedenti</h2><div id="prev"></div>
 </div>
 <div id="vistaClassifica" style="display:none">
-  <p class="mu nota">Scarto medio su tutti i passaggi/tentativi (anticipo e ritardo pesano uguale).</p>
+  <p class="mu nota" id="notaClassifica">Scarto medio su tutti i passaggi/tentativi (anticipo e ritardo pesano uguale).</p>
   <div id="classifica"></div>
 </div>
 <script type="module">
@@ -143,9 +147,101 @@ function renderClassifica(list){
   $("classifica").innerHTML=html;
 }
 
+// ---------------------------------------------------------------------------
+// Modalità GARA: una sola auto in pista alla volta, sequenza di pressostati (anche ripetuti),
+// penalità a punti. L'app scrive meta, classifica, righe/<id> e inpista (non passaggi/stato).
+// ---------------------------------------------------------------------------
+const lista=x=>x==null?[]:Array.isArray(x)?x.filter(e=>e!=null):Object.keys(x).sort((a,b)=>a-b).map(k=>x[k]);
+const oraG=ms=>new Date(ms).toLocaleTimeString("it-IT");
+const totPen=a=>a.reduce((s,r)=>s+(r.pen||0),0);
+const ETICHETTE_GARA={COMPLETATA:"completata",RITIRATO:"ritirato",DA_PARTIRE:"da partire",IN_PISTA:"in pista"};
+const ultimaOra=a=>a.reduce((mx,r)=>Math.max(mx,r.ora||0),0);
+const dettaglioG=r=>r.man?"mancato":r.int==null?"partenza":fmt(r.int)+" s · target "+(r.tgt!=null?fmt(r.tgt)+" s":"—")+(r.tratti>1?" ("+r.tratti+" tratti)":"");
+const righeGara=a=>a.map(r=>`<div class="row"><span class="et">${r.passo}·P${esc(r.p)}${r.man||!r.ora?"":`<span class="iv">${oraG(r.ora)}</span>`}<span class="iv">${dettaglioG(r)}</span></span>${r.sc==null?"":`<span class="sc ${cls(r.sc)}">${sgn(r.sc)}s${r.pen==null?"":` · ${r.pen}pt`}</span>`}</div>`).join("");
+const righeGaraGrandi=a=>a.map(r=>`<div class="row"><div><div class="et">Passo ${r.passo} · P${esc(r.p)}</div><div class="iv2">${dettaglioG(r)}${r.man||!r.ora?"":" · ore "+oraG(r.ora)}</div></div>${r.sc==null?"":`<div style="text-align:right"><div class="sc ${cls(r.sc)}">${sgn(r.sc)} s</div><div class="iv2">${r.pen==null?"":r.pen+" pt"}</div></div>`}</div>`).join("");
+
+// Barra verso il target del prossimo tratto: usa l'orologio di questo telefono rispetto all'ora
+// del tablet; se i due orologi non sono allineati la barra sbaglia, i tempi e le penalità no.
+let barra=null;
+function aggiornaBarra(){
+  const b=$("barra"); if(!b||!barra) return;
+  const tr=Math.max(0,Date.now()-barra.ultimoOra);
+  b.firstChild.style.width=Math.min(tr/barra.tgt,1)*100+"%";
+  b.classList.toggle("rit",tr>barra.tgt);
+  $("barraTesto").textContent=fmt(tr)+" s / target "+fmt(barra.tgt)+" s"+(tr>barra.tgt?" — oltre il target":"");
+}
+setInterval(aggiornaBarra,200);
+
+function disegnaGara(v){
+  const cl=lista(v.classifica);
+  $("s").textContent="Aggiornato alle "+new Date().toLocaleTimeString("it-IT")+" · "+cl.length+" concorrenti";
+  const seq=String(v.meta?.sequenza||"").split(",").filter(Boolean).map(p=>"P"+p).join(" → ");
+
+  // Filtro "il mio equipaggio", come per gli allenamenti.
+  if(selFiltro){
+    if(cl.length){
+      $("filtroRiga").style.display="flex";
+      const attuali=new Set([...selFiltro.options].map(o=>o.value));
+      cl.map(c=>c.nome).sort((a,b)=>a.localeCompare(b,"it")).forEach(n=>{
+        if(!attuali.has(n)){const o=document.createElement("option");o.value=n;o.textContent=n;selFiltro.appendChild(o)}
+      });
+      selFiltro.value=filtro;
+    }
+  }
+  const corrisponde=n=>!filtro||n===filtro;
+  const righeDi=id=>lista(v.righe&&v.righe[id]);
+
+  // Scheda Live: l'auto in pista, il pressostato atteso, la barra e i passaggi dal più recente.
+  const ip=v.inpista;
+  let h="";
+  barra=null;
+  if(ip&&corrisponde(ip.nome)){
+    const rr=righeDi(ip.id);
+    h+=`<h2><span class="live">● IN PISTA</span> ${esc(ip.nome)}${ip.auto?" · Auto "+esc(ip.auto):""}</h2>`;
+    h+=ip.atteso!=null
+      ?`<div class="et" style="font-size:26px;color:#e8821c">Atteso: P${esc(ip.atteso)} <span class="iv2">(passo ${esc(ip.passo)} di ${esc(ip.di)})</span></div>`
+      :`<div class="mu">Tutti i passi completati</div>`;
+    if(ip.ultimoOra&&ip.tgt){
+      barra={ultimoOra:ip.ultimoOra,tgt:ip.tgt};
+      h+='<div class="barra" id="barra"><div></div></div><div class="mu" id="barraTesto"></div>';
+    }
+    h+=`<div class="mu" style="margin:6px 0">Penalità finora: <b>${totPen(rr)}</b></div>`;
+    h+=rr.length?righeGaraGrandi([...rr].reverse()):'<div class="mu">In attesa del primo passaggio…</div>';
+  }else{
+    h+=`<h2 class="mu">${ip&&filtro?"Nessuna prova in corso per questo concorrente":"Nessuna auto in pista"}</h2>`;
+  }
+  if(seq) h+=`<div class="mu nota">Sequenza: ${esc(seq)}</div>`;
+  $("cur").innerHTML=h;
+  aggiornaBarra();
+
+  // Scheda Precedenti: chi ha concluso (completato o ritirato), dalla prova più recente.
+  const fatte=cl.filter(c=>(c.esito==="COMPLETATA"||c.esito==="RITIRATO")&&corrisponde(c.nome))
+    .map(c=>({c,a:righeDi(c.id)})).sort((m,n)=>ultimaOra(n.a)-ultimaOra(m.a));
+  fatte.forEach((r,i)=>{const k="g"+r.c.id; if(!seen.has(k)){seen.add(k); if(i<2) open.add(k)}});
+  $("prev").innerHTML=fatte.length
+    ?fatte.map(({c,a})=>{const k="g"+c.id;
+        return `<details data-k="${k}" ${open.has(k)?"open":""}><summary>${esc(c.nome)}${c.auto?" · Auto "+esc(c.auto):""} — ${esc(c.tot)} pt <span class="mu">(${ETICHETTE_GARA[c.esito]||esc(c.esito)})</span></summary>${a.length?righeGara(a):'<div class="mu">Nessun passaggio registrato.</div>'}</details>`;
+      }).join("")
+    :`<div class="mu">${filtro?"Nessuna prova completata per questo concorrente.":"Nessuna prova completata."}</div>`;
+
+  // Scheda Classifica: per penalità crescenti (l'ordine lo decide l'app).
+  $("notaClassifica").textContent="Penalità: 1 punto per centesimo di scarto, massimo 300 per ogni tratto. Vince chi ha meno punti.";
+  if(!cl.length){ $("classifica").innerHTML='<div class="mu">Nessun concorrente.</div>'; return; }
+  let html='<table><tr><th></th><th>Concorrente</th><th>Stato</th><th style="text-align:right">Penalità</th></tr>';
+  cl.forEach(c=>{
+    const sel=filtro&&c.nome===filtro?"me":"";
+    const stato=(ETICHETTE_GARA[c.esito]||esc(c.esito))+(c.esito==="COMPLETATA"&&c.man>0?" · "+c.man+" mancati":"");
+    html+=`<tr class="${sel}"><td class="pos">${c.pos!=null?c.pos:"–"}</td><td>${esc(c.nome)}${c.auto?" · "+esc(c.auto):""}</td><td class="mu">${stato}</td><td class="pen">${c.esito==="DA_PARTIRE"?"—":esc(c.tot)+" pt"}</td></tr>`;
+  });
+  $("classifica").innerHTML=html+"</table>";
+}
+
 function disegna(v){
   $("s").textContent="Aggiornato alle "+new Date().toLocaleTimeString("it-IT");
   $("t").textContent=v.meta?.nome||"Regolarità live";
+  if(v.meta?.modalita==="GARA"){ disegnaGara(v); return; }
+  $("notaClassifica").textContent="Scarto medio su tutti i passaggi/tentativi (anticipo e ritardo pesano uguale).";
+  barra=null;
   const modalita=v.meta?.modalita||"";
   const circ=modalita==="CIRCUITO"||modalita==="SINGOLO";
   const singolo=modalita==="SINGOLO";
